@@ -53,7 +53,13 @@ class Engine:
         self.jobs.register("index_build", self._job_index_build)
         self.jobs.register("eval", self._job_eval)
         self.jobs.on_finish = self.changed
-        self.data_version = 0  # bumped whenever sources change; caches compare against it
+        self.watcher = None  # set when this process becomes the indexer and settings.watch is on
+        self.role = "reader"  # "indexer" once this process holds the project's indexer lock
+        self.startup_job: int | None = None
+        self._lock = None
+        self._stopped = threading.Event()
+        if settings.project is not None:
+            self._ensure_project_root()
         self._embedders: dict[int, Embedder] = {}
         self._embedder_lock = threading.Lock()
         # Ingest yields to queries: the model server embeds one request at a time, so a query
@@ -65,11 +71,66 @@ class Engine:
         self._no_queries.set()
 
     def start(self) -> None:
+        """Become the indexer (jobs + watcher) if no other process is; otherwise serve queries
+        and retry every 10 s, taking over when the current indexer exits."""
+        from .project import IndexerLock
+
+        self._lock = IndexerLock(self.settings)
+        if not self._become_indexer():
+            log.info("another process indexes %s; serving queries only", self.settings.data_dir)
+            threading.Thread(target=self._wait_for_lock, name="indexer-lock", daemon=True).start()
+
+    def _become_indexer(self) -> bool:
+        if not self._lock.acquire():
+            return False
+        self.role = "indexer"
         self.jobs.start()
+        if self.settings.watch:
+            from .watch import Watcher
+            self.watcher = Watcher(self)
+            self.watcher.start()
+        elif self.settings.project is not None:  # no watcher: still catch up once on start
+            self.startup_job = self.request_scan(self._project_root_id(), trigger="startup")
+        log.info("indexing %s", self.settings.project or self.settings.data_dir)
+        return True
+
+    def _wait_for_lock(self) -> None:
+        while not self._stopped.wait(10):
+            if self._become_indexer():
+                return
+
+    def stop(self) -> None:
+        self._stopped.set()
+        if self.watcher:
+            self.watcher.stop()
+        if self._lock:
+            self._lock.release()
+
+    @property
+    def data_version(self) -> int:
+        """Bumped whenever sources change - shared through the database, so caches in every
+        process sharing this index notice changes made by the indexer process."""
+        return int(self.db.scalar("SELECT value FROM meta WHERE key='data_version'") or 0)
 
     def changed(self) -> None:
-        self.data_version += 1
+        with self.db.tx() as c:
+            c.execute("INSERT INTO meta(key, value) VALUES ('data_version', '1') ON CONFLICT(key) "
+                      "DO UPDATE SET value = CAST(value AS INTEGER) + 1")
         self.events.publish({"type": "sources_changed"})
+
+    # ---- project mode --------------------------------------------------------------------------
+
+    def _ensure_project_root(self) -> None:
+        with self.db.tx() as c:
+            c.execute("INSERT OR IGNORE INTO roots(path, added_at) VALUES (?, ?)",
+                      (str(self.settings.project), now()))
+
+    def _project_root_id(self) -> int:
+        return self.db.scalar("SELECT id FROM roots WHERE path=?", (str(self.settings.project),))
+
+    def inside_project(self, path: Path) -> bool:
+        project = self.settings.project
+        return project is None or path == project or project in path.parents
 
     # ---- builds -------------------------------------------------------------------------
 
@@ -163,11 +224,27 @@ class Engine:
         p = Path(path).expanduser().resolve()
         if not p.exists():
             raise FileNotFoundError(str(p))
+        if not self.inside_project(p):
+            raise PermissionError(f"{p} is outside the project {self.settings.project}")
+        if self.settings.project is not None:  # the whole project is indexed already: just rescan
+            root_id = self._project_root_id()
+            job_id = self.request_scan(root_id, trigger="add") or 0
+            return {"root": self.db.one("SELECT * FROM roots WHERE id=?", (root_id,)), "job_id": job_id}
         with self.db.tx() as c:
             c.execute("INSERT OR IGNORE INTO roots(path, added_at) VALUES (?, ?)", (str(p), now()))
             root = dict(c.execute("SELECT * FROM roots WHERE path=?", (str(p),)).fetchone())
         job_id = self.jobs.submit("scan", {"root_id": root["id"], "path": root["path"]})
         return {"root": root, "job_id": job_id}
+
+    def request_scan(self, root_id: int, trigger: str) -> int | None:
+        """Queue a rescan unless one for this root is already waiting (then return that one)."""
+        for job in self.db.all("SELECT id, params FROM jobs WHERE kind='scan' AND status='queued'"):
+            if json.loads(job["params"]).get("root_id") == root_id:
+                return job["id"]
+        path = self.db.scalar("SELECT path FROM roots WHERE id=?", (root_id,))
+        if path is None:
+            return None
+        return self.jobs.submit("scan", {"root_id": root_id, "path": path, "trigger": trigger})
 
     def rescan(self, root_id: int, force: bool = False) -> int:
         """Re-scan a root; `force` reprocesses unchanged files too (after extractor changes)."""
@@ -189,6 +266,8 @@ class Engine:
             c.execute("DELETE FROM roots WHERE id=?", (root_id,))
         for b in self.builds():
             self.vectors.delete_sources(b["id"], ids)
+        if self.watcher:
+            self.watcher.update(root_id, [])
         self.changed()
         return len(ids)
 
@@ -264,7 +343,7 @@ class Engine:
         kind = classify(path, kind, st.st_size)
         text = extract(path, kind, data)
         text_sha = None
-        if kind in ("pdf", "notebook", "data"):  # derived text: keep it so `read` matches the index
+        if kind in ("pdf", "notebook", "data", "email"):  # derived text: keep so `read` matches the index
             raw = text.encode("utf-8")
             text_sha = hashlib.sha256(raw).hexdigest()
             self._store_blob(text_sha, raw)
@@ -333,10 +412,15 @@ class Engine:
                 self.vectors.delete_sources(b["id"], gone)
         with self.db.tx() as c:
             c.execute("UPDATE roots SET last_scan_at=? WHERE id=?", (now(), root["id"]))
-        progress.note("optimising index")
-        self.vectors.maintain(build["id"])
+        if self.watcher:
+            self.watcher.update(root["id"], result.dirs)
+        changed = bool(gone) or any(counts.get(k) for k in ("added", "updated", "reembed", "error"))
+        if changed:
+            progress.note("optimising index")
+            self.vectors.maintain(build["id"])
         return {"files": len(result.files), **counts, "removed": len(gone),
-                "skipped": result.skipped}
+                "skipped": result.skipped, "changed": changed,
+                **({"trigger": params["trigger"]} if params.get("trigger") else {})}
 
     def _job_index_build(self, params: dict, progress: Progress) -> dict:
         """Bring a build up to date with the current sources (incremental)."""
@@ -401,4 +485,7 @@ class Engine:
             "jobs_running": self.db.scalar("SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running')"),
             "ollama": ollama,
             "data_dir": str(self.settings.data_dir),
+            "project": str(self.settings.project) if self.settings.project else None,
+            "role": self.role,
+            "watch": self.watcher.stats() if self.watcher else None,
         }

@@ -19,6 +19,7 @@ SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__", ".tox",
     ".mypy_cache", ".pytest_cache", ".ruff_cache", ".cache", "dist", "build", "target",
     ".idea", ".vscode", ".next", ".nuxt", "coverage", ".gradle", "site-packages", ".ipynb_checkpoints",
+    ".semantic-map",  # a project's own index
 }
 SECRET_PATTERNS = [
     ".env", ".env.*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*",
@@ -34,7 +35,7 @@ CODE = {
     ".yaml", ".yml", ".toml", ".json", ".ini", ".cfg", ".proto", ".graphql", ".dart", ".m",
     ".cu", ".cuh",
 }
-CONVERTED = {".pdf": "pdf", ".ipynb": "notebook"}  # binary or JSON containers we extract text from
+CONVERTED = {".pdf": "pdf", ".ipynb": "notebook", ".eml": "email", ".msg": "email"}  # extracted to text
 CONVERTED_MAX_BYTES = 100_000_000
 # A folder holding any of these is a browser profile: passwords, cookies, history. Never indexed.
 BROWSER_PROFILE_MARKERS = {"key4.db", "logins.json", "cookies.sqlite", "places.sqlite",
@@ -70,6 +71,7 @@ def looks_binary(path: Path) -> bool:
 @dataclass
 class ScanResult:
     files: list[tuple[Path, str]] = field(default_factory=list)  # (path, kind)
+    dirs: list[Path] = field(default_factory=list)  # directories walked (what the watcher watches)
     skipped: dict[str, int] = field(default_factory=dict)
 
     def skip(self, reason: str) -> None:
@@ -88,11 +90,11 @@ def check_file(path: Path, max_bytes: int, result: ScanResult) -> str | None:
         result.skip("unsupported type")
         return None
     try:
-        limit = CONVERTED_MAX_BYTES if kind in ("pdf", "notebook") else max_bytes
+        limit = CONVERTED_MAX_BYTES if kind in ("pdf", "notebook", "email") else max_bytes
         if path.stat().st_size > limit:
             result.skip("too large")
             return None
-        if kind != "pdf" and looks_binary(path):
+        if kind not in ("pdf", "email") and looks_binary(path):  # .msg is a binary OLE container
             result.skip("binary")
             return None
     except OSError:
@@ -116,6 +118,7 @@ def scan(root: Path, max_bytes: int) -> ScanResult:
             result.skip("browser profile")
             dirnames[:] = []
             continue
+        result.dirs.append(here)
         specs = [(d, s) for d, s in specs if here == d or d in here.parents]
         gi = here / ".gitignore"
         if gi.is_file():

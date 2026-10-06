@@ -87,6 +87,11 @@ CREATE TABLE IF NOT EXISTS links (
     UNIQUE (a_source, b_source)
 );
 
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL,               -- scan | ingest_file | index_build | eval

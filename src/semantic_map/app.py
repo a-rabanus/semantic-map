@@ -25,8 +25,11 @@ def create_app(settings: Settings | None = None) -> Starlette:
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette):
         engine.start()
-        async with mcp.session_manager.run():
-            yield
+        try:
+            async with mcp.session_manager.run():
+                yield
+        finally:
+            engine.stop()
 
     app = Starlette(
         routes=[*routes(engine, relations), *mcp_app.routes,

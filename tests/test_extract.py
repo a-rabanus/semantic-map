@@ -51,3 +51,47 @@ def test_browser_profiles_are_never_scanned(tmp_path: Path):
     r = scan(tmp_path, 1_000_000)
     assert [p.name for p, _ in r.files] == ["keep.md"]
     assert r.skipped["browser profile"] == 1
+
+
+def _eml(tmp_path: Path, html_only: bool = False) -> Path:
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["Subject"] = "Palette feedback for the landing page"
+    msg["From"] = "Client <client@example.com>"
+    msg["To"] = "me@example.com"
+    msg["Date"] = "Mon, 05 Oct 2026 10:00:00 +0200"
+    if html_only:
+        msg.set_content("<p>Please make the <b>accent</b> warmer.</p><script>x()</script>", subtype="html")
+    else:
+        msg.set_content("Please make the accent colour warmer.\n\nThanks!")
+        msg.add_alternative("<p>HTML version</p>", subtype="html")
+    msg.add_attachment(b"%PDF-1.4", maintype="application", subtype="pdf", filename="brief.pdf")
+    p = tmp_path / ("html.eml" if html_only else "mail.eml")
+    p.write_bytes(bytes(msg))
+    return p
+
+
+def test_eml_headers_body_attachments(tmp_path: Path):
+    p = _eml(tmp_path)
+    text = extract(p, "email", p.read_bytes())
+    assert text.startswith("Subject: Palette feedback for the landing page\nFrom: Client <client@example.com>")
+    assert "Attachments: brief.pdf" in text
+    assert "accent colour warmer" in text and "HTML version" not in text  # plain part preferred
+    secs = split("email", text, 1600)
+    assert secs[0].heading.startswith("Palette feedback for the landing page | Client")
+
+
+def test_eml_html_only_becomes_text(tmp_path: Path):
+    p = _eml(tmp_path, html_only=True)
+    text = extract(p, "email", p.read_bytes())
+    assert "Please make the accent warmer." in " ".join(text.split())
+    assert "<p>" not in text and "x()" not in text
+
+
+def test_scan_picks_up_emails_and_reports_dirs(tmp_path: Path):
+    (tmp_path / "mail").mkdir()
+    _eml(tmp_path / "mail")
+    r = scan(tmp_path, 1_000_000)
+    assert [(p.name, k) for p, k in r.files] == [("mail.eml", "email")]
+    assert set(r.dirs) == {tmp_path, tmp_path / "mail"}

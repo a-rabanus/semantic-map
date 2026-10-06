@@ -20,7 +20,9 @@ INDEX_MIN_ROWS = 50_000
 class VectorStore:
     def __init__(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
-        self.db = lancedb.connect(str(path))
+        # Several processes may share an index (one indexer, any number of readers): re-check
+        # the table version at most every second instead of pinning the version first opened.
+        self.db = lancedb.connect(str(path), read_consistency_interval=timedelta(seconds=1))
         self._lock = threading.Lock()  # serialise writers; LanceDB readers don't block
 
     @staticmethod

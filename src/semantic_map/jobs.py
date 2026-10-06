@@ -130,7 +130,8 @@ class JobRunner:
             job_id = c.execute(
                 "INSERT INTO jobs(kind, params, status, created_at) VALUES (?, ?, 'queued', ?)",
                 (kind, json.dumps(params), now())).lastrowid
-        self._queue.put(job_id)
+        if self._thread is not None:  # this process runs jobs; otherwise the indexer polls for it
+            self._queue.put(job_id)
         self.publish(job_id)
         return job_id
 
@@ -156,9 +157,20 @@ class JobRunner:
         if job:
             self.events.publish({"type": "job", "job": job})
 
+    def _next(self) -> int:
+        """Next job id: from this process's queue, or - every 2 s - jobs other processes queued
+        (a reader process may submit; only the indexer process runs jobs)."""
+        while True:
+            try:
+                return self._queue.get(timeout=2)
+            except queue.Empty:
+                row = self.db.one("SELECT id FROM jobs WHERE status='queued' ORDER BY id LIMIT 1")
+                if row:
+                    return row["id"]
+
     def _work(self) -> None:
         while True:
-            job_id = self._queue.get()
+            job_id = self._next()
             job = self.get(job_id)
             if not job or job["status"] != "queued":
                 continue
@@ -182,5 +194,7 @@ class JobRunner:
                            now(), job_id))
             self._cancel.discard(job_id)
             self.publish(job_id)
-            if self.on_finish:
+            # Jobs report {"changed": False} when they found nothing to do (e.g. a watcher
+            # rescan after a no-op save); don't invalidate caches or notify the UI then.
+            if self.on_finish and not (isinstance(summary, dict) and summary.get("changed") is False):
                 self.on_finish()

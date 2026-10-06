@@ -87,6 +87,8 @@ def routes(engine: Engine, relations: Relations) -> list[Route]:
             out = await run_in_threadpool(engine.add_path, body.get("path", ""))
         except FileNotFoundError as e:
             raise HTTPException(404, f"path not found: {e}")
+        except PermissionError as e:
+            raise HTTPException(403, str(e))
         return JSONResponse(out, status_code=201)
 
     async def rescan_root(request: Request):

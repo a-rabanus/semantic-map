@@ -9,8 +9,8 @@ from . import search
 from .engine import Engine
 from .relate import Relations
 
-INSTRUCTIONS = """semantic-map indexes the user's files (notes, documents, chats, code) and links
-them by meaning. Use `find` to locate the few files/sections relevant to a task before
+INSTRUCTIONS = """semantic-map indexes this project's files (code, docs, notes, emails, PDFs) and
+links them by meaning; the index updates itself when files change. Use `find` to locate the few files/sections relevant to a task before
 opening anything; then `read` just the sections you need. Results are pointers (path,
 line range, section id) with short snippets - open the file yourself if you need more."""
 
@@ -128,6 +128,8 @@ def build_mcp(engine: Engine, relations: Relations) -> MCPServer:
             out = await run_in_threadpool(engine.add_path, path)
         except FileNotFoundError:
             return {"error": f"path not found: {path}"}
+        except PermissionError as e:
+            return {"error": str(e)}
         return {"job_id": out["job_id"], "root": out["root"]["path"]}
 
     @mcp.tool()

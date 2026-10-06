@@ -1,4 +1,5 @@
-# systemd user unit for the semantic-map service.
+# systemd user unit: keep the web UI + HTTP MCP of one project running (agents normally
+# start their own stdio server instead - see README).
 # Install:
 #   cp contrib/semantic-map.service ~/.config/systemd/user/
 #   # edit ExecStart to point at your installation's `semantic-map` executable
@@ -9,7 +10,7 @@ Description=semantic-map - local semantic map of your files for LLM agents
 After=network-online.target
 
 [Service]
-ExecStart=%h/.local/bin/semantic-map serve
+ExecStart=%h/.local/bin/semantic-map serve --project %h/path/to/project
 Restart=on-failure
 RestartSec=5
 

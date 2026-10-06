@@ -130,7 +130,19 @@ def split_markdown(text: str, target: int) -> list[Section]:
     return merged
 
 
+def split_email(text: str, target: int) -> list[Section]:
+    """Body split like text; every section is headed by subject / sender / date, so each
+    chunk of a long thread still says which message it came from."""
+    head, _, _ = text.partition("\n\n")
+    fields = dict(line.split(": ", 1) for line in head.splitlines() if ": " in line)
+    heading = " | ".join(v for v in (fields.get("Subject"), fields.get("From"), fields.get("Date")) if v)
+    secs = split_text(text, target)
+    return [Section(heading, s.start_line, s.end_line, s.text) for s in secs]
+
+
 def split(kind: str, text: str, target: int) -> list[Section]:
+    if kind == "email":
+        return split_email(text, target)
     if kind == "data":  # one compact description section (see extract.py)
         n = len(text.splitlines())
         return [Section("", 1, max(1, n), text.strip())] if text.strip() else []

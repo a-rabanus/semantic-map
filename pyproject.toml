@@ -16,10 +16,12 @@ dependencies = [
     "mcp>=2.3",
     "numpy>=1.26",
     "pathspec>=0.12",
+    "olefile>=0.46",
     "pypdfium2>=4.30",
     "pyarrow>=17",
     "starlette>=0.40",
     "uvicorn>=0.30",
+    "watchdog>=4",
 ]
 
 [project.scripts]

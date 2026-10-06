@@ -3,6 +3,38 @@
 Decisions made after `project-scope.md` was written. They take precedence over the brief
 where the two differ. Newest first.
 
+## 2026-10-06 - One index per project (supersedes the single global index)
+
+The user's intent: the tool serves an agent working in one project directory - it must not
+look into other folders of the machine (the ~/Documents/~/Desktop index was only test data).
+- **Index location**: `<project>/.semantic-map/` with its own `.gitignore` (`*`). Settings:
+  defaults < user config (models) < `<project>/.semantic-map/config.toml` < env vars.
+- **Agent access**: stdio MCP - the agent's config runs `semantic-map mcp --project PATH`; no
+  ports to manage. `serve --project` gives humans the web UI and HTTP MCP.
+- **Multiple processes per project**: `indexer.lock` (flock) - the holder runs jobs + watcher,
+  others are readers and retry the lock every 10 s. Shared state crosses processes through
+  SQLite (`meta.data_version`, queued jobs polled by the indexer) and LanceDB
+  (`read_consistency_interval=1s`).
+- **Containment**: `add` and the API refuse paths outside the project; home and `/` are
+  rejected as projects.
+- The global index stays available with `--global` for the benchmark/eval tooling.
+
+## 2026-10-06 - Automatic re-indexing and email
+
+- **Watch indexed folders** (watchdog/inotify), on by default (`watch = false` disables).
+  Only directories the scanner indexes are watched, non-recursively - a recursive watch on
+  ~/Documents would need ~37k inotify watches (limit 65,536) vs ~2.6k indexed directories.
+  Linux uses a small ctypes inotify binding with ONE instance (watchdog opens one inotify
+  instance per watch; the default limit is 128 per user); macOS/Windows use watchdog with a
+  recursive watch per root.
+  Changes mark the root dirty; after 3 s quiet (max 30 s) a normal rescan runs (hash/mtime
+  skip makes it cheap, and gitignore/secret rules apply unchanged). Startup does a catch-up
+  rescan per root; roots that can't be watched fall back to polling every 10 min.
+  Rescans that change nothing don't invalidate caches.
+- **Email**: `.eml` via the standard library; Outlook `.msg` via `olefile` (BSD) reading MAPI
+  property streams - not `extract-msg` (GPL, unsuitable for an MIT project). Indexed text =
+  header block + body; every section's heading carries subject | sender | date.
+
 ## 2026-10-06 - Eval v2 outcomes
 
 646 answerable questions (Claude-generated from needs, blind phrasing, lexical hardening;

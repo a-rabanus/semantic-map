@@ -3,6 +3,32 @@
 Environment and setup problems, how they were diagnosed, and their status - plus a short
 entry per completed phase. Newest first.
 
+## 2026-10-06 - Per-project indexes
+
+Verified: `quickstart` on a sample project (code/docs/emails/design subfolders); stdio MCP via
+the MCP SDK client - email/brand/token lookups, a file created mid-session found 7 s later,
+`add /etc` refused, a second concurrent session ran as reader with fresh data; `serve
+--project` (one root, outside paths refused, UI 200). Hermes itself not installed here.
+- **watchdog per-directory watches exhausted inotify *instances*** (5 of 6 roots fell back to
+  polling after 69 dirs): watchdog's Linux observer opens one inotify instance per schedule()
+  call; the default limit is 128 per user and other programs already used 62. Replaced by a
+  single-instance ctypes inotify binding.
+- The inotify test failed with EMFILE while the old global service still held instances -
+  the same root cause, confirmed.
+
+## 2026-10-06 - File watcher and email ingest
+
+Verified live (isolated instance): new file searchable ~5 s after saving, edits replace old
+content, new subfolders get watched, deletions removed, writes inside node_modules trigger
+nothing. `.msg` extraction checked on two real Outlook files (not committed - third-party
+samples). Hitches:
+- **inotify limits vs recursive watching**: ~/Documents has 37,411 directories; watching
+  recursively would use most of the 65,536 watches. Watch only indexed directories instead.
+- **Config booleans from env vars**: `bool("false")` is True - settings now parse
+  true/false/1/0/yes/no.
+- **An orphaned second `serve` process** (from an earlier restart) kept its job worker on the
+  same database - found and stopped. Always stop the service by the PID owning the port.
+
 ## 2026-10-06 - Corpus expansion and eval v2
 
 - **Browser profile on the Desktop** (`Old Firefox Data`: key4.db, logins.json, cookies,
