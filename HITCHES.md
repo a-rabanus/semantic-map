@@ -1,0 +1,78 @@
+# Hitches
+
+Environment and setup problems, how they were diagnosed, and their status - plus a short
+entry per completed phase. Newest first.
+
+## 2026-10-06 - Corpus expansion and eval v2
+
+- **Browser profile on the Desktop** (`Old Firefox Data`: key4.db, logins.json, cookies,
+  history) - would have been indexed as JSON/text. Scanner now skips any folder holding
+  Firefox/Chromium profile markers.
+- **CSV/JSON data files dominated topics** - now a `data` kind: one section with columns/
+  structure and a few sample rows. Force rescan (`POST /api/roots/{id}/rescan?force=1`)
+  reprocesses unchanged files after extractor changes.
+- **12 of 31 PDFs have no text layer** (scans) - indexed as empty; OCR deferred.
+- **`claude -p` limit message "You've hit your session limit · resets 1am"** wasn't matched by
+  the retry logic (looked for "usage limit") - retries burned out. Pattern broadened; first
+  wait goes to 01:15 local (user's instruction), later ones to the stated reset or +1 h.
+- **Blind question phrasing didn't make questions hard**: 347/440 were still "easy" for
+  BM25 - needs keep distinctive content words. Added lexical-avoidance hardening.
+- **Scorer crashed: `lance error: Not found ... build_3.lance/data/...`** - a build was deleted
+  from the UI while a separate long-running scoring process was reading it. LanceDB
+  connections keep the table version they opened. Rerun against the current builds; eval
+  scripts should snapshot the build list at start and skip builds that disappear.
+- **Generated style mix off target**: only 5% terse queries (asked 20%); questions are long
+  and compound. Reported per style; terse slice is small.
+
+## 2026-10-05 - Phases A-C built (service core, relations/hypergraph, builds)
+
+Service, MCP, CLI and web UI implemented (plan `docs/plans/web-ui.md`). Verification log
+below and in `.docs-and-benchmarks/process/log.md`.
+
+Hitches:
+- **Queries stalled up to ~4 s during ingest** - Ollama has one embedding slot; ingest sent
+  64-section batches. Default `embed_batch` lowered to 16 (≈0.4 s worst-case wait).
+- **LanceDB index 4x its data size** - every append creates a table version; `optimize()`
+  keeps them. Now `optimize(cleanup_older_than=30s)`; files replaced by the compaction
+  itself are removed on the *next* maintenance run (build 2 still 53 MB until then).
+- **Map was one blob of overlapping hulls** - generic topics spanning 46 files pulled
+  everything together. Fixes: LinLog layout, coherence/√order pull, capped size bonus in
+  topic ranking, hub-and-spoke for spread-out topics, full-width page.
+- **Topic labels like "e-05" / "displaystyle"** (CSV numbers, LaTeX debris in Wikipedia
+  extracts) - tokens with digits and LaTeX words filtered.
+- **Agent misread computed "linked" as manual links** in a real Claude Code run - renamed
+  to "strong"/"weak"; manual links get their own heading.
+- **Browser kept the old bundle** after navigating to the same hash URL - reload needed
+  (index.html is no-cache; SPA state isn't).
+- **`pkill -f "semantic-map serve"` killed the calling shell** (pattern matched its own
+  command line) - stop the service by the PID owning port 7341 instead.
+- **SQLite `executescript` inside an explicit transaction** - `cannot commit - no
+  transaction is active` at startup: executescript commits on its own. Fixed (run schema
+  outside `tx()`).
+- **mcp SDK 2.x API changes** - `FastMCP` is now `mcp.server.mcpserver.MCPServer`;
+  client results use `structured_content` (snake case). Adapted.
+- **MCP tool output as pretty JSON wasted agent tokens** - `find`/`read`/`related` now
+  return compact text (one line per hit with section ids).
+- **`semantic-map doctor` mis-parsed `ollama ps`** (size column contains a space) - split
+  on 2+ spaces.
+- **k-means++ seeding was O(k²)** - incremental nearest-centre distances.
+
+## 2026-10-05 - Embedding benchmark
+
+Results: `.docs-and-benchmarks/benchmarks/embedding/RESULTS.md` (private). Hitches:
+- **nomic + transformers 5**: `NomicBertModel ... get_extended_attention_mask` - its HF
+  remote code needs transformers 4.x; sentence-transformers 6 requires transformers 5.
+  Pinned sentence-transformers<6 + transformers 4.57.6 in the benchmark venv only.
+- **sentence-transformers CUDA OOM** on 8 GB: batches pad to their longest input
+  (sections up to 1.8k tokens). Separate processes didn't help; capping max_seq_length to
+  1024 did.
+- **Ollama `keep_alive: 0` via /api/generate didn't always unload embedding models** -
+  GPU-memory figures for later Ollama runs include the previous model. Open.
+- **Wikipedia API 429s** - honour `Retry-After`; 5 seed titles didn't exist (renamed).
+- **First Ollama qwen3 run looked 4x slower** - warm-up after load; re-measured.
+
+## 2026-10-05 - Repository created
+
+Fresh repo (MIT, Python 3.12, src layout). Design brief copied to `docs/project-scope.md`;
+the earlier prototype (`~/Documents/hypergraph-second-brain`) is reference only, no code
+carried over. No `uv` on PATH - using a project `.venv` for now.

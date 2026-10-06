@@ -1,0 +1,17 @@
+# systemd user unit for the semantic-map service.
+# Install:
+#   cp contrib/semantic-map.service ~/.config/systemd/user/
+#   # edit ExecStart to point at your installation's `semantic-map` executable
+#   systemctl --user daemon-reload && systemctl --user enable --now semantic-map
+# Logs: journalctl --user -u semantic-map -f
+[Unit]
+Description=semantic-map - local semantic map of your files for LLM agents
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/semantic-map serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

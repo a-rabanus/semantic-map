@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "semantic-map"
+version = "0.0.1"
+description = "A local service that links files by meaning, so LLM agents can find what to read without reading everything."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27",
+    "lancedb>=0.39",
+    "mcp>=2.3",
+    "numpy>=1.26",
+    "pathspec>=0.12",
+    "pypdfium2>=4.30",
+    "pyarrow>=17",
+    "starlette>=0.40",
+    "uvicorn>=0.30",
+]
+
+[project.scripts]
+semantic-map = "semantic_map.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/semantic_map"]
+# The built web UI (web/ -> src/semantic_map/web_dist) ships inside the wheel.
+artifacts = ["src/semantic_map/web_dist/**"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
