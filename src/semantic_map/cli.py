@@ -189,13 +189,15 @@ def cmd_index(args) -> None:
 
 
 def cmd_find(args) -> None:
-    from .search import find
+    from .search import find, format_find
     out = find(_engine(args), args.query, k=args.k, mode=args.mode, scope=args.scope)
     if args.json:
         print(json.dumps(out, indent=2))
         return
     if not out["results"]:
         print("no matches (is the project indexed? run `semantic-map index`)")
+    elif out.get("confidence") in ("none", "low"):
+        print(format_find(out).splitlines()[0])
     for i, f in enumerate(out["results"], 1):
         print(f"{i}. {f['path']}  ({f['score']:.4f})")
         for sec in f["sections"]:
@@ -234,7 +236,8 @@ def cmd_doctor(args) -> None:
             check("ollama", True, f"{s.ollama_url} version {v}")
             tags = [m["name"] for m in httpx.get(f"{s.ollama_url}/api/tags", timeout=5).json()["models"]]
             have = any(t.split(":")[0] == s.embed_model.split(":")[0] for t in tags)
-            check("embedding model", have, s.embed_model + ("" if have else f" missing - run `ollama pull {s.embed_model}`"))
+            check("embedding model", have,
+                  s.embed_model + ("" if have else f" missing - run `ollama pull {s.embed_model}`"))
             if have:
                 from .embed import Embedder
                 e = Embedder("ollama", s.embed_model, s.embed_dims, s)
@@ -273,7 +276,7 @@ def main() -> None:
     p = project_args(sub.add_parser("find", help="search"))
     p.add_argument("query")
     p.add_argument("-k", type=int, default=8)
-    p.add_argument("--mode", default="semantic", choices=["semantic", "auto", "hybrid", "keyword"])
+    p.add_argument("--mode", default="rare", choices=["rare", "semantic", "hybrid", "keyword", "auto"])
     p.add_argument("--scope", help="only files under this folder")
     p.add_argument("--json", action="store_true")
     p = project_args(sub.add_parser("read", help="print a section"))

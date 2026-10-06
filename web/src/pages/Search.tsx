@@ -4,7 +4,7 @@ import { href, navigate } from '../router'
 
 export default function Search({ params }: { params: URLSearchParams }) {
   const q = params.get('q') ?? ''
-  const mode = params.get('mode') ?? 'semantic'
+  const mode = params.get('mode') ?? 'rare'
   const [input, setInput] = useState(q)
   const [result, setResult] = useState<FindResult | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -73,9 +73,9 @@ export default function Search({ params }: { params: URLSearchParams }) {
           onChange={(e) => q && navigate('search', null, { q, mode: e.target.value })}
           aria-label="Search mode"
         >
-          <option value="semantic">by meaning</option>
-          <option value="hybrid">meaning + exact words</option>
-          <option value="auto">auto</option>
+          <option value="rare">meaning + rare words &amp; names</option>
+          <option value="semantic">meaning only</option>
+          <option value="hybrid">meaning + all words</option>
           <option value="keyword">keyword only</option>
         </select>
         <button className="primary" type="submit">
@@ -90,6 +90,17 @@ export default function Search({ params }: { params: URLSearchParams }) {
           <div className="muted small" style={{ marginBottom: 4 }}>
             {result.results.length} files{ms != null && ` · ${ms} ms`}
           </div>
+          {result.confidence === 'none' && result.results.length > 0 && (
+            <div className="warn" style={{ marginBottom: 6 }}>
+              Nothing clearly relevant (best similarity {result.top_similarity?.toFixed(2)}) - the index
+              probably doesn't cover this. Closest matches:
+            </div>
+          )}
+          {result.confidence === 'low' && (
+            <div className="warn" style={{ marginBottom: 6 }}>
+              Only weak matches (best similarity {result.top_similarity?.toFixed(2)}).
+            </div>
+          )}
           {result.results.length === 0 && <div className="empty">No matches.</div>}
           {result.results.map((f, i) => (
             <div className="hit" key={f.source_id}>

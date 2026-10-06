@@ -8,8 +8,9 @@ dimensions (Matryoshka-trained models keep most of their quality when truncated)
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Protocol
+from typing import Protocol
 
 import httpx
 import numpy as np

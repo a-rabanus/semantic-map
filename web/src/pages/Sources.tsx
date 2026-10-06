@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { del, formatBytes, formatTime, post, useFetch, useServerEvents, type Root, type SourceRow } from '../api'
+import { del, formatBytes, formatTime, post, useFetch, useServerEvents, type Root, type SourceRow, type Status } from '../api'
 import FolderPicker from '../components/FolderPicker'
 import { href } from '../router'
 
@@ -29,6 +29,8 @@ export default function Sources() {
   const [message, setMessage] = useState<string | null>(null)
 
   const roots = useFetch<Root[]>('/api/roots')
+  const status = useFetch<Status>('/api/status')
+  const project = status.data?.project ?? null
   const qs = new URLSearchParams({ limit: String(PAGE), offset: String(page * PAGE), sort, q: filter })
   if (rootFilter != null) qs.set('root', String(rootFilter))
   const sources = useFetch<{ total: number; items: SourceRow[] }>(`/api/sources?${qs}`)
@@ -37,6 +39,7 @@ export default function Sources() {
     if (e.type === 'sources_changed') {
       roots.reload()
       sources.reload()
+      status.reload()
     }
   })
 
@@ -53,18 +56,70 @@ export default function Sources() {
     }
   }
 
+  const rescan = async (r: Root, force: boolean) => {
+    const j = await post<{ job_id: number }>(`/api/roots/${r.id}/rescan${force ? '?force=1' : ''}`)
+    setMessage(`${force ? 'Re-indexing every file in' : 'Rescanning'} ${r.path} (job ${j.job_id}).`)
+  }
+
   const total = sources.data?.total ?? 0
+  const projectRoot = project ? roots.data?.find((r) => r.path === project) : undefined
+  const st = status.data
   return (
     <>
       <div className="page-head">
         <div>
           <h1>Sources</h1>
-          <div className="muted">Folders and files in the map. Originals are never modified.</div>
+          <div className="muted">
+            {project ? (
+              <>
+                Everything in <span className="mono">{project}</span> except ignored files (.gitignore, secrets, build
+                output). Originals are never modified.
+              </>
+            ) : (
+              'Folders and files in the map. Originals are never modified.'
+            )}
+          </div>
         </div>
-        <button className="primary" onClick={() => setPicking(true)}>
-          Add folder or file…
-        </button>
+        {project ? (
+          projectRoot && (
+            <div className="row">
+              <button title="re-index every file, also unchanged ones (after an update of the extractors)" onClick={() => rescan(projectRoot, true)}>
+                Full re-index
+              </button>
+              <button className="primary" onClick={() => rescan(projectRoot, false)}>
+                Rescan project
+              </button>
+            </div>
+          )
+        ) : (
+          <button className="primary" onClick={() => setPicking(true)}>
+            Add folder or file…
+          </button>
+        )}
       </div>
+      {st && (
+        <div className="panel small muted row" style={{ flexWrap: 'wrap', gap: '4px 16px' }}>
+          <span>
+            Indexing:{' '}
+            {st.role === 'indexer' ? (
+              <strong>this service</strong>
+            ) : (
+              <span title="another process (e.g. an agent's MCP session) holds the project's indexer lock; this service takes over when it exits">
+                <strong>another process</strong> (an agent session) - updates are polled
+              </span>
+            )}
+          </span>
+          {st.watch ? (
+            <span>
+              Watching {st.watch.watched_dirs.toLocaleString()} folders ({st.watch.backend})
+              {st.watch.roots_polling.length > 0 && <span className="warn"> · {st.watch.roots_polling.length} root(s) polled every few minutes</span>}
+              {st.watch.pending.length > 0 && ' · changes pending, rescan soon'}
+            </span>
+          ) : (
+            st.role === 'indexer' && <span>File watcher off - use Rescan after changes</span>
+          )}
+        </div>
+      )}
       {message && (
         <div className="panel row">
           <span className="grow">{message}</span>
@@ -104,15 +159,8 @@ export default function Sources() {
                     <td>{formatTime(r.last_scan_at)}</td>
                     <td>
                       <div className="row" style={{ justifyContent: 'flex-end' }}>
-                        <button
-                          onClick={async () => {
-                            const j = await post<{ job_id: number }>(`/api/roots/${r.id}/rescan`)
-                            setMessage(`Rescanning ${r.path} (job ${j.job_id}).`)
-                          }}
-                        >
-                          Rescan
-                        </button>
-                        <ConfirmButton
+                        <button onClick={() => rescan(r, false)}>Rescan</button>
+                        {!project && <ConfirmButton
                           label="Remove"
                           confirm="Remove from map?"
                           onConfirm={async () => {
@@ -122,7 +170,7 @@ export default function Sources() {
                             roots.reload()
                             sources.reload()
                           }}
-                        />
+                        />}
                       </div>
                     </td>
                   </tr>

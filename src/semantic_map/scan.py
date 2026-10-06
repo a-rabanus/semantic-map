@@ -128,7 +128,7 @@ def scan(root: Path, max_bytes: int) -> ScanResult:
                 pass
 
         def ignored(p: Path, is_dir: bool) -> bool:
-            for d, spec in specs:
+            for d, spec in specs:  # noqa: B023 - called within this iteration
                 rel = p.relative_to(d).as_posix() + ("/" if is_dir else "")
                 if spec.match_file(rel):
                     return True

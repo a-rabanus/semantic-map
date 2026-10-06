@@ -461,8 +461,8 @@ class Engine:
             raise ValueError(f"no questions in {params['questions']}")
         result = evaluate(self, build, questions, progress)
         self.update_metrics(build["id"], eval=result)
-        return {"questions": len(questions), "auto section@5": result["modes"]["auto"]["section@5"],
-                "auto file@5": result["modes"]["auto"]["file@5"],
+        return {"questions": len(questions), "rare section@5": result["modes"]["rare"]["section@5"],
+                "rare file@5": result["modes"]["rare"]["file@5"],
                 "semantic file@5": result["modes"]["semantic"]["file@5"],
                 "keyword file@5": result["modes"]["keyword"]["file@5"]}
 
@@ -488,4 +488,5 @@ class Engine:
             "project": str(self.settings.project) if self.settings.project else None,
             "role": self.role,
             "watch": self.watcher.stats() if self.watcher else None,
+            "data_version": self.data_version,  # lets UIs of non-indexer processes poll for changes
         }

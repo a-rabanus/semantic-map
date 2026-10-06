@@ -1,6 +1,6 @@
 # Next steps (handover for a fresh session)
 
-Written 2026-10-06; updated after the switch to per-project indexes, the file watcher and email ingest. Read `CLAUDE.md`, then `docs/decisions.md` (newest decisions win over
+Written 2026-10-06; updated after the batch "confidence, rare mode, scope, German, project-mode UI" (plan `docs/plans/batch-2026-10-06.md`). Read `CLAUDE.md`, then `docs/decisions.md` (newest decisions win over
 `docs/project-scope.md`), then this file.
 
 ## Where things stand
@@ -16,8 +16,9 @@ Written 2026-10-06; updated after the switch to per-project indexes, the file wa
   watcher that re-indexes changes automatically; SQLite (WAL) + FTS5 + LanceDB;
   builds (embedding configurations) with evaluation; relations: related files with reasons,
   topic hyperedges, hypergraph map (hulls / hub-and-spoke / bipartite / pairwise).
-- **Defaults (measured):** `embeddinggemma` via Ollama, `semantic` search mode. Evidence:
-  `docs/decisions.md` (2026-10-05 benchmark, 2026-10-06 eval v2).
+- **Defaults (measured):** `embeddinggemma` via Ollama, `rare` search mode (semantic + exact
+  matches for rare words/identifiers), `find` reports a confidence label. Evidence:
+  `docs/decisions.md` (2026-10-05 benchmark, 2026-10-06 eval v2 and search modes).
 - **On the author's machine:** the old *global* test index (~/Documents, ~/Desktop, the
   Wikipedia corpus; ~1,830 files) is kept in `~/.local/share/semantic-map` as a test dataset
   for the eval scripts (they call `load_settings()` without a project); its service is
@@ -42,16 +43,13 @@ Wikipedia test corpus (523 of 1,827 files) was part of that global test index. W
 per-project indexes, a project's map only ever reflects that project.
 
 What still ties it to *English* and to *one big index*:
-- [ ] **Language-aware text processing.** Keyword search uses the English Porter stemmer
-      (`db.py`), topic labels and shared terms an English stopword list and an ASCII-only
-      word pattern (`relate.py`: `[a-zA-Z]...` splits "Präsentation"). Make the word pattern
-      Unicode (`\w`), detect each section's language (cheap: stopword ratios or `lingua`),
-      keep stopword lists per language (start with English + German), and use FTS5's
-      `unicode61 remove_diacritics 2` without Porter for non-English text (or a trigram
-      index). Embedding search is already multilingual.
+- [x] **Language-aware text processing** (2026-10-06, minimal): Unicode words, English +
+      German stopwords. Measured: no German stemmer needed for the default mode (decisions).
+      Open: stemming for `hybrid`/`keyword` on German text if users rely on those modes;
+      more stopword languages on demand.
 - [x] **Per-project maps** - done by making every index per project (2026-10-06).
-- [ ] **Category-level views inside a project**: add `scope` (subfolder) to `overview`,
-      `related` and the map API, so an agent can ask for the topics of `emails/` or `design/`.
+- [x] **Category-level views inside a project**: `scope` on `overview`, `related`, map and
+      hypergraph API, Map page folder filter (2026-10-06).
 - [ ] **Adaptive topic granularity.** k ≈ √sections suits ~10k sections; small projects get
       too few topics, huge corpora too many. Use a graph-based method (Leiden on the kNN
       graph, or HDBSCAN) with a resolution chosen by a quality score, and a 2-level hierarchy
@@ -64,29 +62,33 @@ What still ties it to *English* and to *one big index*:
       (`scripts/eval_v2/` samples from whatever is indexed): run it - plus a few human
       questions - on a new kind of collection before trusting the defaults there.
 
-## 1. Eval: finish v2 (small, do first)
+## 1. Eval: finish v2
+
+- [ ] **Eval LLM without Claude spend** (user, 2026-10-06): question generation and judging
+      should run on a local model (Ollama, e.g. `qwen3.5:9b` - kappa 0.65 vs Claude) or on a
+      cloud model the user configures in the web UI (OpenAI-compatible endpoint + key), not
+      on `claude -p`. Replace `scripts/eval_v2/claude_cli.py` by a pluggable client; then the
+      slices below can be generated.
 
 - [ ] **Human questions**: the user enters 30-50 on the web UI page "Eval questions"
       (stored in `.docs-and-benchmarks/eval/v2/human.jsonl`). Then re-run
       `scripts/eval_v2/score.py .docs-and-benchmarks/eval/v2` - they appear as stratum `human`.
-- [ ] **Identifier-lookup slice**: questions that name a function/file/error string (eval v2
-      masked identifiers, so it under-measures `hybrid`/`keyword`). Then decide whether `auto`
-      should exist (it lost to `semantic` by 3 points overall, 20 on hard questions) or be
-      replaced by a rare-term keyword channel (below).
+- [~] **Identifier-lookup slice**: a synthetic one exists (`scripts/eval_v2/modes.py`: names
+      defined in code, no LLM) and decided `rare` as default. Still open: real, judged
+      identifier/error-string questions (needs the eval LLM above).
 - [ ] **Terse queries**: only 5% of v2 is terse (asked 20%); generate a terse-only batch.
-- [ ] **Scripts robustness**: snapshot the build list at start and skip builds deleted
-      mid-run (a UI deletion crashed `score.py`); incremental judging of sections a new
-      system retrieves that were never pooled (report `judged@10` < 1.0 until then).
+- [x] Scripts: `--project`, builds deleted mid-run are skipped (2026-10-06).
+- [ ] Incremental judging of sections a new system retrieves that were never pooled
+      (`rare` has judged@10 0.95) - needs the eval LLM above.
 - [ ] Optional: put Wikipedia-only questions + judgments in the repo as a public benchmark
       (CC BY-SA; regenerate pools against the public corpus only).
 
 ## 2. Search quality
 
-- [ ] **"No good match" signal**: top-1 similarity separates unanswerable from answerable
-      questions (0.32 vs 0.57, AUROC 0.99, n=14). Calibrate a per-build threshold from the eval
-      and add `confidence` / "nothing relevant found" to `find` output for agents.
-- [ ] **Rare-term keyword channel**: send only high-IDF query terms to FTS5 so paraphrases get
-      no keyword distractors; evaluate against `semantic` and `hybrid`.
+- [x] **"No good match" signal**: `confidence` high/low/none on `find` (2026-10-06).
+      Open: more unanswerable questions (n=14) and real one/two-word queries to tighten the
+      thresholds; thresholds for more models (`score.py --calibrate`).
+- [x] **Rare-term keyword channel**: mode `rare`, now the default (2026-10-06).
 - [ ] **Reranker experiment**: Qwen3-Reranker-0.6B or bge-reranker-v2-m3 over the top 30 via a
       llama.cpp server in reranking mode (Ollama has no rerank endpoint); measure on eval v2
       (+ latency; target < 1 s).
@@ -129,17 +131,16 @@ What still ties it to *English* and to *one big index*:
 - [ ] stdio MCP shim (`semantic-map mcp-stdio`, proxying to the HTTP service) for clients
       without streamable HTTP support.
 - [ ] `semantic-map install-service` to write and enable the systemd user unit.
-- [ ] CI: pytest + ruff + `npm run build` on push.
+- [x] CI: pytest + ruff + `npm run build` (`.github/workflows/ci.yml`; not yet run on GitHub).
 
 ## Project-mode follow-ups
 
-- [ ] Windows: the indexer lock uses `fcntl.flock` (Linux/macOS); add `msvcrt.locking`.
-- [ ] Web UI in project mode: the Sources page still offers a folder picker (adding paths
-      outside the project is refused with 403) - replace with "Rescan project"; show the
-      project name in the header; live job events reach the UI only when `serve` is the
-      indexer process (a stdio agent session may hold the lock) - poll as a fallback.
-- [ ] Builds/Eval pages work per project but the eval tooling (`scripts/eval_v2/`) reads the
-      global index - add `--project` to those scripts.
+- [x] Windows: `msvcrt.locking` branch in the indexer lock (written, untested on Windows).
+- [x] Web UI in project mode: Rescan / Full re-index instead of the folder picker, project
+      name in the sidebar, indexer/watcher state, polling when `serve` is a reader.
+- [x] `--project` for `scripts/eval_v2/`.
+- [ ] Skip nested git worktrees (a folder whose `.git` is a file, e.g. `.claude/worktrees/*`):
+      they duplicate the project's code in the index. Decide how to treat submodules.
 - [ ] Agent smoke test with a real Hermes install (not installed on the author's machine; the
       stdio server was verified with the MCP SDK client, incl. two concurrent sessions).
 - [ ] Optional `semantic-map init` writing an `AGENTS.md` snippet into the project.
@@ -149,7 +150,7 @@ What still ties it to *English* and to *one big index*:
 - [ ] Rescans walk the whole root (cheap: ~1 s per 1-2k files, unchanged files skipped by
       size/mtime). For very large roots, ingest just the changed paths (with gitignore checks
       for single files) and rescan the root only for directory events.
-- [ ] Surface watcher state in the UI (Sources page: watched dirs, polling fallback).
+- [x] Surface watcher state in the UI (Sources page).
 - [ ] `.msg` dates come from transport headers; messages without them get no date (parse the
       binary property stream for PR_CLIENT_SUBMIT_TIME).
 

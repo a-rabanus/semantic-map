@@ -20,10 +20,7 @@ import httpx
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build import JUDGE_PROMPT, J_SCHEMA, jl_read, resolve  # noqa: E402
-
-from semantic_map.config import load_settings  # noqa: E402
-from semantic_map.engine import Engine  # noqa: E402
+from build import J_SCHEMA, JUDGE_PROMPT, add_index_args, jl_read, open_engine, resolve  # noqa: E402
 
 
 def weighted_kappa(a: list[int], b: list[int], k: int = 3) -> float:
@@ -40,8 +37,9 @@ def main() -> None:
     ap.add_argument("out", type=Path)
     ap.add_argument("--n", type=int, default=40)
     ap.add_argument("--model", default="qwen3.5:9b")
+    add_index_args(ap)
     args = ap.parse_args()
-    engine = Engine(load_settings())
+    engine = open_engine(args)
     qs = {q["id"]: q for q in jl_read(args.out / "questions.jsonl")}
     judged = jl_read(args.out / "judgments.jsonl")
     random.Random(5).shuffle(judged)

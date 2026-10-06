@@ -211,7 +211,7 @@ def analyse(out: Path, rng: np.random.Generator) -> dict:
     for model in MODELS:
         def pick(runtime: str) -> np.ndarray | None:
             return largest(np.load(out / f"vecs-{r['config']}.npy") for r in rows
-                           if r["model"] == model and r["runtime"] == runtime and r["device"] == "cuda")
+                           if r["model"] == model and r["runtime"] == runtime and r["device"] == "cuda")  # noqa: B023 - called within this iteration
         o, s = pick("ollama"), pick("st")
         if o is not None and s is not None:
             n = min(len(o), len(s))

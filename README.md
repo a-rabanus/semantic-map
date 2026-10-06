@@ -78,7 +78,7 @@ For clients that only speak HTTP: `semantic-map serve --project /path/to/project
 
 | Tool | What it returns |
 |---|---|
-| `find(query, k, mode, scope)` | ranked files with section ids, line ranges and short snippets. `mode`: `semantic` (default), `hybrid` for exact names/identifiers, `keyword`; `scope` limits to a subfolder |
+| `find(query, k, mode, scope)` | ranked files with section ids, line ranges and short snippets. `mode`: `rare` (default: meaning + exact matches for rare words and identifiers), `semantic`, `hybrid`, `keyword`; a first line warns when nothing looks relevant; `scope` limits to a subfolder |
 | `read(section_id)` / `read(path, start_line, end_line)` | just that text |
 | `related(path or source_id)` | files related by meaning, with reasons and manual links |
 | `overview()` | topic clusters and topics spanning several files |

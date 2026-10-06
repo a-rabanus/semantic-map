@@ -40,6 +40,11 @@ export default function App() {
           <img src="/favicon.svg" alt="" />
           semantic-map
         </div>
+        {s?.project && (
+          <div className="project-name" title={s.project}>
+            {s.project.split('/').filter(Boolean).pop()}
+          </div>
+        )}
         {NAV.map((n) => (
           <a key={n.page} className={`nav ${active === n.page ? 'active' : ''}`} href={href(n.page)}>
             {n.label}

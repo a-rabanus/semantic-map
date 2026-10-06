@@ -1,7 +1,7 @@
 """Score retrieval systems on the judged eval-v2 set.
 
 Usage:
-  python scripts/eval_v2/score.py OUT_DIR [--reference "default:auto"] [--boot 2000]
+  python scripts/eval_v2/score.py OUT_DIR [--reference "default:semantic"] [--boot 2000] [--project PATH]
 
 Per system (index build x search mode, plus keyword-only), over answerable questions:
   nDCG@10    graded (gain 2^g - 1; ideal from every judged section of the question)
@@ -28,10 +28,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build import jl_read, resolve, systems  # noqa: E402
+from build import add_index_args, build_exists, jl_read, open_engine, resolve, systems  # noqa: E402
 
-from semantic_map.config import load_settings  # noqa: E402
-from semantic_map.engine import Engine  # noqa: E402
 from semantic_map.search import find  # noqa: E402
 
 METRICS = ("nDCG@10", "succ@5", "rec@10", "file@5", "gold@5")
@@ -54,10 +52,14 @@ def boot_ci(values: np.ndarray, n: int, rng: np.random.Generator) -> tuple[float
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("out", type=Path)
-    ap.add_argument("--reference", default="default:auto")
+    ap.add_argument("--reference", default="default:semantic")
     ap.add_argument("--boot", type=int, default=2000)
+    ap.add_argument("--calibrate", action="store_true",
+                    help="store each build's 'nothing relevant' thresholds (from its semantic "
+                         "system) in the build's metrics, used by find's confidence label")
+    add_index_args(ap)
     args = ap.parse_args()
-    engine = Engine(load_settings())
+    engine = open_engine(args)
     rng = np.random.default_rng(0)
 
     qs = {q["id"]: q for q in jl_read(args.out / "questions.jsonl")}
@@ -95,12 +97,20 @@ def main() -> None:
     per_q: dict[str, dict[str, dict[str, float]]] = defaultdict(dict)
     top_sim: dict[str, dict[str, float]] = defaultdict(dict)
     coverage: dict[str, list[float]] = defaultdict(list)
-    for name, build, mode in systems(engine):
+    skipped: list[str] = []
+    for name, build, mode in systems(engine):  # a snapshot: builds deleted mid-run are skipped
+        gone = False
         for q in answerable + unanswerable:
             key = f"{name}|{q['question']}"
             res = cache.get(key)
             if res is None:
-                res = find(engine, q["question"], k=10, mode=mode, build=build, sections_per_file=10)
+                try:
+                    res = find(engine, q["question"], k=10, mode=mode, build=build, sections_per_file=10)
+                except Exception:
+                    if build_exists(engine, build):
+                        raise
+                    gone = True  # LanceDB raises "Not found" once the build's table is dropped
+                    break
                 cache[key] = {"results": [{"path": f["path"], "sections": [
                     {"score": s["score"], "section_id": s["section_id"], "similarity": s.get("similarity")}
                     for s in f["sections"]]} for f in res["results"]]}
@@ -128,6 +138,12 @@ def main() -> None:
                 "file@5": float(any(paths.get(sid) in files_top5 for sid in rel2)),
                 "gold@5": float(bool(gold_ids & {sid for _, sid, _ in secs[:5]})) if gold_ids else float("nan"),
             }
+        if gone or not build_exists(engine, build):
+            for d in (per_q, top_sim, coverage):
+                d.pop(name, None)
+            skipped.append(name)
+            print(f"  skipped {name}: its build was deleted during the run", flush=True)
+            continue
         cache_path.write_text(json.dumps(cache))
         print(f"  scored {name}", flush=True)
 
@@ -152,6 +168,8 @@ def main() -> None:
     report = ["# Eval v2 - retrieval results", "",
               f"{len(answerable)} answerable questions (pooled, graded 0-2 by Claude), "
               f"{len(unanswerable)} verified-unanswerable. Values: mean [bootstrap 95% CI].", ""]
+    if skipped:
+        report += [f"Skipped (build deleted during the run): {', '.join(skipped)}", ""]
     report += table(answerable, "All answerable")
     for tier in ("easy", "medium", "hard"):
         report += table([q for q in answerable if q.get("tier") == tier], f"Lexical tier: {tier}")
@@ -191,6 +209,24 @@ def main() -> None:
             auroc = float(np.mean([(x > y) + 0.5 * (x == y) for x in a for y in u]))
             report.append(f"| {name} | {auroc:.3f} | {a.mean():.3f} | {u.mean():.3f} |")
         report.append("")
+        report += ["### Confidence thresholds per build (from its semantic system)", "",
+                   "`none` below the 0.5th percentile of answerable top-1 similarity; `high` from "
+                   "just above the highest unanswerable one.", "",
+                   "| build | none < | high >= | answerable flagged none | unanswerable flagged none |",
+                   "|---|---|---|---|---|"]
+        for name, build, mode in systems(engine):
+            if mode != "semantic" or name not in top_sim:
+                continue
+            a = np.array([top_sim[name][q["id"]] for q in answerable])
+            u = np.array([top_sim[name][q["id"]] for q in unanswerable])
+            cal = {"none": round(float(np.percentile(a, 0.5)), 3), "high": round(float(u.max()) + 0.01, 3),
+                   "answerable": len(a), "unanswerable": len(u), "eval": str(args.out)}
+            report.append(f"| {build['name']} | {cal['none']} | {cal['high']} | "
+                          f"{(a < cal['none']).sum()}/{len(a)} | {(u < cal['none']).sum()}/{len(u)} |")
+            if args.calibrate and len(u) >= 10 and build_exists(engine, build):
+                engine.update_metrics(build["id"], confidence=cal)
+        report += ["", "Stored in the builds' metrics." if args.calibrate else
+                   "Not stored (pass --calibrate); find uses measured per-model defaults.", ""]
     (args.out / "report.md").write_text("\n".join(report))
     (args.out / "scores.json").write_text(json.dumps({
         "per_question": per_q, "relabelled_unanswerable": relabelled, "no_relevant": no_relevant,

@@ -32,7 +32,7 @@ def load_questions(path: Path) -> list[dict]:
 
 
 def evaluate(engine: Engine, build: dict, questions: list[dict], progress: Progress | None = None,
-             modes: tuple[str, ...] = ("keyword", "semantic", "hybrid", "auto")) -> dict:
+             modes: tuple[str, ...] = ("keyword", "semantic", "hybrid", "rare")) -> dict:
     stats = {m: {"file@1": 0.0, "file@5": 0.0, "file@10": 0.0, "mrr@10": 0.0, "section@5": 0.0,
                  "n_section": 0, "seconds": 0.0} for m in modes}
     if progress:

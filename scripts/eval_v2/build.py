@@ -14,7 +14,9 @@ Stages (each resumable; state lives in OUT_DIR as JSON lines):
   judge      Claude grades every pooled section 0/1/2 (graded relevance, TREC-style)
 
 Usage:
-  python scripts/eval_v2/build.py OUT_DIR all|sample|needs|questions|tier|pool|judge
+  python scripts/eval_v2/build.py OUT_DIR all|sample|needs|questions|tier|pool|judge [--project PATH]
+
+Without --project the scripts use the global test index (~/.local/share/semantic-map).
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ import claude_cli  # noqa: E402
 
 from semantic_map.config import load_settings  # noqa: E402
 from semantic_map.engine import Engine  # noqa: E402
+from semantic_map.project import project_settings  # noqa: E402
 from semantic_map.search import find, keyword_ranking  # noqa: E402
 
 GEN_MODEL = "sonnet"
@@ -45,7 +48,8 @@ PASSAGE_CHARS = 2000
 CODE_EXT = {".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java", ".c", ".h", ".cc",
             ".cpp", ".hpp", ".cu", ".cuh", ".sh", ".rb", ".cs", ".kt", ".swift", ".scala", ".lua"}
 
-SYSTEM = "You build test data for evaluating a search engine over a personal file collection. Output only the requested JSON."
+SYSTEM = ("You build test data for evaluating a search engine over a personal file collection. "
+          "Output only the requested JSON.")
 
 NEEDS_PROMPT = """For each passage below, write the INFORMATION NEED that this passage satisfies.
 
@@ -364,9 +368,26 @@ def stage_tier(engine: Engine, out: Path) -> None:
     print("tiers total:", Counter(q["tier"] for q in qs))
 
 
+def add_index_args(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--project", help="evaluate this project's index (default: the global test index)")
+
+
+def open_engine(args: argparse.Namespace) -> Engine:
+    return Engine(project_settings(args.project) if args.project else load_settings())
+
+
+MODES = ("semantic", "hybrid", "rare")
+
+
 def systems(engine: Engine) -> list[tuple[str, dict, str]]:
+    """Every build x search mode, plus keyword-only. A snapshot: callers should use
+    `build_exists` before each system, since builds can be deleted from the UI mid-run."""
     return [(f"{b['name']}:{mode}", b, mode) for b in engine.builds()
-            for mode in ("semantic", "hybrid", "auto")] + [("keyword", engine.active_build(), "keyword")]
+            for mode in MODES] + [("keyword", engine.active_build(), "keyword")]
+
+
+def build_exists(engine: Engine, build: dict) -> bool:
+    return bool(engine.db.scalar("SELECT 1 FROM builds WHERE id=?", (build["id"],)))
 
 
 def stage_pool(engine: Engine, out: Path) -> None:
@@ -379,6 +400,8 @@ def stage_pool(engine: Engine, out: Path) -> None:
                 continue
             cand: dict[int, dict] = {}
             for name, build, mode in systs:
+                if not build_exists(engine, build):
+                    continue
                 res = find(engine, q["question"], k=10, mode=mode, build=build, sections_per_file=10)
                 secs = sorted(((s["score"], s["section_id"]) for fh in res["results"] for s in fh["sections"]),
                               reverse=True)[:10]
@@ -443,9 +466,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("out", type=Path)
     ap.add_argument("stage", choices=["all", "sample", "needs", "questions", "tier", "harden", "pool", "judge"])
+    add_index_args(ap)
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    engine = Engine(load_settings())
+    engine = open_engine(args)
     stages = {"sample": stage_sample, "needs": stage_needs, "questions": stage_questions,
               "tier": stage_tier, "harden": stage_harden, "pool": stage_pool, "judge": stage_judge}
     for name, fn in stages.items():

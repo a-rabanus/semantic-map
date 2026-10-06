@@ -36,5 +36,12 @@ packages = ["src/semantic_map"]
 artifacts = ["src/semantic_map/web_dist/**"]
 
 [tool.ruff]
-line-length = 100
+line-length = 120
 target-version = "py311"
+
+[tool.ruff.lint]
+# Pinned so a ruff upgrade doesn't change what CI checks.
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+# B904: re-raising HTTPException inside except is the Starlette idiom; B905: zip() over
+# equal-length arrays; SIM105: try/except/pass reads fine for one-line fallbacks.
+ignore = ["B904", "B905", "SIM105"]

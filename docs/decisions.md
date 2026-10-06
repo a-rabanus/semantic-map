@@ -3,6 +3,50 @@
 Decisions made after `project-scope.md` was written. They take precedence over the brief
 where the two differ. Newest first.
 
+## 2026-10-06 - Non-English text: no stemmer (measured)
+
+- Measured on German: FTS5 `unicode61` already folds diacritics by default ("Gebaude" finds
+  "Gebäude"); `remove_diacritics 2` changed nothing, so the tokenizer stays. Porter misses
+  German inflection (9 of 20 lookups such as "Rechnungen" -> "Rechnung", "Kunden" -> "Kunde"),
+  but embeddinggemma ranks the right note first for 13 of 14 inflected/cross-lingual queries,
+  and in the default `rare` mode an inflected word absent from the text is not "rare", so it
+  falls back to semantic. Only `hybrid`/`keyword` modes are affected - no German stemmer
+  (snowballstemmer) for now.
+- Word features (topic labels, shared terms, keyword-query stopwords) use a Unicode word
+  pattern and English + German stopwords merged (`lang.py`); no per-section language detection
+  is needed for that.
+
+## 2026-10-06 - Default search mode `rare`; "nothing relevant" signal
+
+Measured with `scripts/eval_v2/modes.py` on the global test index (build
+embeddinggemma-pathctx): eval v2 (646 judged questions) plus a synthetic identifier slice -
+150 names defined in indexed code, queried as `name` and as "where is `name` implemented?",
+the defining section counting as the answer (no LLM needed).
+
+| succ@5 | eval v2 all | eval v2 hard | identifier terse | identifier sentence |
+|---|---|---|---|---|
+| semantic | 0.929 | 0.836 | 0.753 | 0.727 |
+| hybrid | 0.850 | 0.393 | 0.960 | 0.947 |
+| auto (old) | 0.896 | 0.643 | 0.960 | 0.933 |
+| **rare** | **0.932** | **0.829** | **0.953** | **0.947** |
+
+- **`rare` is the default** (user decision): semantic ranking fused (RRF) with a keyword
+  ranking over only the query's rare terms - plain words in <= max(3, 0.04% of sections),
+  identifier-shaped tokens (snake_case, camelCase, dotted, digits) in <= max(20, 0.2%).
+  Looser limits for plain words (0.1-1% of sections) cost 2-15 points on paraphrases.
+  `auto` is an alias for `rare`. Caveat: nDCG@10 0.757 vs semantic 0.787 on eval v2, partly
+  because 5% of what `rare` retrieves was never judged (counted as 0); the identifier slice is
+  synthetic.
+- **Confidence label** on `find` (`high` / `low` / `none`) from the best raw cosine
+  similarity, per model: embeddinggemma none < 0.38, high >= 0.48 (nomic 0.62 / 0.70). At
+  0.38: 11 of 14 unanswerable and 2 of 646 answerable questions are flagged `none`.
+  Answerable questions in the `low` band still had an answer in the top 5 ~85% of the time,
+  so `low` means "check", not "absent". A rare-term exact match lifts the label one level
+  (`none` -> `low` -> `high`): identifier questions score low on similarity ("debounce"
+  0.35, "where is resolve_project implemented?" 0.48), but a single rare word can also match
+  an unrelated list ("lasagne recipe" -> a file of object categories). `score.py --calibrate`
+  stores per-build thresholds; unmeasured models and truncated vectors get no label.
+
 ## 2026-10-06 - One index per project (supersedes the single global index)
 
 The user's intent: the tool serves an agent working in one project directory - it must not

@@ -25,9 +25,9 @@ TOP_LEVEL = re.compile(r"^(def |class |async def |@)")
 
 def iter_files(root: Path, exts: set[str]):
     for p in sorted(root.rglob("*")):
-        if p.is_file() and p.suffix in exts and not SKIP_DIRS & set(p.parts):
-            if p.stat().st_size <= MAX_FILE_BYTES:
-                yield p
+        if (p.is_file() and p.suffix in exts and not SKIP_DIRS & set(p.parts)
+                and p.stat().st_size <= MAX_FILE_BYTES):
+            yield p
 
 
 def blocks(lines: list[str], kind: str):

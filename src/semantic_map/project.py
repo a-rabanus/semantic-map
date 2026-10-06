@@ -9,8 +9,8 @@ the others serve queries only and take over when the indexer exits.
 
 from __future__ import annotations
 
-import fcntl
 import os
+import sys
 from pathlib import Path
 
 from .config import PROJECT_DIR, Settings, load_settings
@@ -54,8 +54,8 @@ class IndexerLock:
             return True
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+            _lock(fd)
+        except OSError:  # held by another process (BlockingIOError / PermissionError)
             os.close(fd)
             return False
         os.ftruncate(fd, 0)
@@ -65,6 +65,28 @@ class IndexerLock:
 
     def release(self) -> None:
         if self._fd is not None:
-            fcntl.flock(self._fd, fcntl.LOCK_UN)
+            _unlock(self._fd)
             os.close(self._fd)
             self._fd = None
+
+
+if sys.platform == "win32":
+    import msvcrt
+
+    # Windows locks byte ranges, not files: lock the first byte (it may lie past the end of
+    # the file). LK_NBLCK fails at once with OSError when another process holds it.
+    def _lock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+    def _unlock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _lock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)

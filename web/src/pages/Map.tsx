@@ -37,7 +37,9 @@ const theme = () =>
 const score = (h: HEdge) => h.coherence * Math.log(1 + Math.min(h.order, 12)) * (h.order > 30 ? 0.5 : 1)
 
 export default function MapPage() {
-  const data = useFetch<HData>('/api/hypergraph')
+  const [scope, setScope] = useState('')
+  const folders = useFetch<{ path: string; folder: string; files: number }[]>('/api/folders')
+  const data = useFetch<HData>(`/api/hypergraph${scope ? `?${new URLSearchParams({ scope })}` : ''}`)
   const container = useRef<HTMLDivElement>(null)
   const overlay = useRef<HTMLCanvasElement>(null)
   const sigmaRef = useRef<Sigma | null>(null)
@@ -52,8 +54,16 @@ export default function MapPage() {
   const [arranging, setArranging] = useState(false)
 
   useServerEvents((e) => {
-    if (e.type === 'sources_changed') data.reload()
+    if (e.type === 'sources_changed') {
+      data.reload()
+      folders.reload()
+    }
   })
+
+  useEffect(() => {
+    setSelNode(null)
+    setSelTopic(null)
+  }, [scope])
 
   useEffect(() => {
     if (selTopic == null) return setTopic(null)
@@ -384,6 +394,14 @@ export default function MapPage() {
                 <input type="checkbox" checked={showDyads} onChange={(e) => setShowDyads(e.target.checked)} /> pairwise links
               </label>
             )}
+            <select value={scope} onChange={(e) => setScope(e.target.value)} aria-label="Folder">
+              <option value="">all folders</option>
+              {folders.data?.map((f) => (
+                <option key={f.path} value={f.path}>
+                  {f.folder}/ ({f.files})
+                </option>
+              ))}
+            </select>
             <input type="search" placeholder="Highlight files…" value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
           <div className="small muted" style={{ margin: '0 0 6px 2px' }}>

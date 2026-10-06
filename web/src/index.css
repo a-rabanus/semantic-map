@@ -177,3 +177,5 @@ td.best { font-weight: 700; color: var(--ok); }
 .rank.in { color: var(--accent); font-weight: 600; }
 .topic-files { display: grid; gap: 2px; margin-top: 6px; }
 .map-legend .spoke-swatch { display: inline-block; width: 9px; height: 9px; background: var(--accent); transform: rotate(45deg); margin-right: 6px; vertical-align: middle; }
+
+.project-name { margin: -6px 0 10px 10px; font-weight: 600; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

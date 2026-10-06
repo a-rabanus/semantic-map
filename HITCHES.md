@@ -3,6 +3,27 @@
 Environment and setup problems, how they were diagnosed, and their status - plus a short
 entry per completed phase. Newest first.
 
+## 2026-10-06 - Batch: confidence, `rare` mode, scope, German, project-mode UI
+
+Plan `docs/plans/batch-2026-10-06.md`. Verified: eval scripts on the global test index
+(`score.py`, new `modes.py`); stdio MCP via the SDK client on a copy of this repo + German
+notes (confidence lines, `rare` lookups, scoped `overview`/`related`, cross-lingual find);
+web UI in Chrome with `serve` as *reader* while an agent session held the indexer lock
+(project name, Sources page project mode, polling picked up a new file without reload, map
+folder filter); IndexerLock across two processes; CI steps in a fresh venv. Not verified:
+the Windows `msvcrt` lock branch, the GitHub workflow on GitHub (not pushed), `npm ci` from
+scratch.
+- **Ruff 0.16 changed its default rule set** (28 findings on unchanged code). Rules are now
+  pinned in `pyproject.toml` (line length 120).
+- **Nested git worktree indexed twice**: `.claude/worktrees/next-steps/` (left by an earlier
+  Claude Code session) was scanned as a full duplicate of the code. Not fixed yet - see
+  NEXT_STEPS.
+- **Single-word queries score low on similarity** ("debounce" 0.35): an exact rare-term match
+  lifts the confidence label one level; jumping straight to `high` mislabelled
+  "lasagne recipe" (one rare word in a category list).
+- Eval v2 "terse" questions are 5-8 keywords; one/two-word queries were unmeasured - checked
+  by hand instead.
+
 ## 2026-10-06 - Per-project indexes
 
 Verified: `quickstart` on a sample project (code/docs/emails/design subfolders); stdio MCP via

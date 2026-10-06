@@ -10,27 +10,32 @@ from .engine import Engine
 from .relate import Relations
 
 INSTRUCTIONS = """semantic-map indexes this project's files (code, docs, notes, emails, PDFs) and
-links them by meaning; the index updates itself when files change. Use `find` to locate the few files/sections relevant to a task before
-opening anything; then `read` just the sections you need. Results are pointers (path,
-line range, section id) with short snippets - open the file yourself if you need more."""
+links them by meaning; the index updates itself when files change. Use `find` to locate the
+few files/sections relevant to a task before opening anything (it handles both questions and
+exact names); then `read` just the sections you need. Results are pointers (path, line range,
+section id) with short snippets - open the file yourself if you need more. If `find` says
+nothing clearly relevant was found, the project most likely doesn't contain it. `overview`
+and `related` take a `scope` folder to look at one part of the project."""
 
 
 def build_mcp(engine: Engine, relations: Relations) -> MCPServer:
     mcp = MCPServer("semantic-map", instructions=INSTRUCTIONS)
 
     @mcp.tool()
-    async def find(query: str, k: int = 8, mode: str = "semantic", scope: str | None = None) -> str:
+    async def find(query: str, k: int = 8, mode: str = "rare", scope: str | None = None) -> str:
         """Find files and sections relevant to a query, by meaning and keywords.
 
         Args:
             query: natural-language description or keywords (names, error strings work too).
             k: maximum number of files to return.
-            mode: "semantic" (default, by meaning - best for questions and descriptions),
-                "hybrid" (meaning + exact words: use for function names, identifiers, error
-                strings), "keyword", or "auto" (picks hybrid for identifier-like queries).
-            scope: optional folder path - only search files under it (e.g. one project).
+            mode: "rare" (default: by meaning, plus exact matches for the query's rare words,
+                names and identifiers - works for questions and for lookups), "semantic"
+                (meaning only), "hybrid" (meaning + all words), or "keyword".
+            scope: optional folder path - only search files under it.
         Returns ranked files, each with up to 3 matching sections as
         `#section_id Lstart-end heading (channels): snippet` - pass the id to `read`.
+        A first line warns when the best match is weak or nothing looks relevant - then the
+        project probably doesn't contain what you're looking for.
         """
         out = await run_in_threadpool(lambda: search.find(engine, query, k, mode, scope=scope))
         return search.format_find(out)
@@ -68,14 +73,15 @@ def build_mcp(engine: Engine, relations: Relations) -> MCPServer:
 
     @mcp.tool()
     async def related(path: str | None = None, source_id: int | None = None,
-                      section_id: int | None = None, k: int = 8) -> str:
+                      section_id: int | None = None, k: int = 8, scope: str | None = None) -> str:
         """Files related by meaning to a file (by path, path suffix, or source id) or to the
         file containing a section id - each with the reason and the closest section pair.
-        Also lists links the user made by hand."""
+        Also lists links the user made by hand. `scope`: only consider files under this
+        folder (absolute or relative to the project, e.g. "docs/")."""
         sid = resolve(path, source_id, section_id)
         if sid is None:
             return "error: file not found in the index (give a full path or a unique path suffix)"
-        out = await run_in_threadpool(relations.related, sid, k)
+        out = await run_in_threadpool(relations.related, sid, k, scope)
         here = engine.db.scalar("SELECT path FROM sources WHERE id=?", (sid,))
         lines = [(f"Related to {here} by meaning (computed; 'strong' = similarity above this "
                   f"corpus's baseline {out['threshold']}):")]
@@ -92,10 +98,15 @@ def build_mcp(engine: Engine, relations: Relations) -> MCPServer:
         return "\n".join(lines)
 
     @mcp.tool()
-    async def overview() -> str:
-        """A compact map of the index: topic clusters with their most central files."""
-        out = await run_in_threadpool(relations.overview)
-        lines = [f"{out.get('files', 0)} files in {len(out['clusters'])} clusters:"]
+    async def overview(scope: str | None = None) -> str:
+        """A compact map of the project: topic clusters with their most central files, and
+        topics spanning several files. `scope`: only the files under this folder (absolute
+        or relative to the project, e.g. "emails/")."""
+        out = await run_in_threadpool(lambda: relations.overview(scope=scope))
+        where = f" under {scope}" if scope else ""
+        if not out.get("files"):
+            return f"No indexed files{where}."
+        lines = [f"{out.get('files', 0)} files{where} in {len(out['clusters'])} clusters:"]
         for c in out["clusters"]:
             lines.append(f"[{c['label']}] {c['files']} files, e.g. " + "; ".join(c["examples"][:4]))
         if out.get("topics"):

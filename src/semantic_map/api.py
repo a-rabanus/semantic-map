@@ -96,6 +96,8 @@ def routes(engine: Engine, relations: Relations) -> list[Route]:
         return JSONResponse({"job_id": engine.rescan(request.path_params["id"], force=force)})
 
     async def delete_root(request: Request):
+        if engine.settings.project is not None:
+            raise HTTPException(409, "project mode: the index always covers the whole project")
         n = await run_in_threadpool(engine.delete_root, request.path_params["id"])
         return JSONResponse({"deleted_sources": n})
 
@@ -111,7 +113,7 @@ def routes(engine: Engine, relations: Relations) -> list[Route]:
         q = request.query_params.get("q", "").strip()
         if not q:
             raise HTTPException(400, "q is required")
-        mode = request.query_params.get("mode", "semantic")
+        mode = request.query_params.get("mode", "rare")
         scope = request.query_params.get("scope") or None
         k = _int(request, "k", 10)
         out = await run_in_threadpool(lambda: search.find(engine, q, k, mode, scope=scope))
@@ -125,8 +127,10 @@ def routes(engine: Engine, relations: Relations) -> list[Route]:
 
     async def browse(request: Request):
         """List a directory on the service machine (folder picker for adding sources)."""
-        raw = request.query_params.get("path") or str(Path.home())
+        raw = request.query_params.get("path") or str(engine.settings.project or Path.home())
         p = Path(raw).expanduser().resolve()
+        if not engine.inside_project(p):
+            raise HTTPException(403, f"outside the project {engine.settings.project}")
         if not p.is_dir():
             raise HTTPException(404, "not a directory")
         show_hidden = request.query_params.get("hidden") == "1"
@@ -147,8 +151,26 @@ def routes(engine: Engine, relations: Relations) -> list[Route]:
                              "dirs": sorted(dirs, key=str.lower), "files": files,
                              "is_root": str(p) in roots, "home": str(Path.home())})
 
+    async def folders(request: Request):
+        """Folders holding indexed files, up to `depth` levels below each root, with file
+        counts - the choices for a scope filter (paths relative to their root)."""
+        depth = _int(request, "depth", 2)
+
+        def collect():
+            counts: dict[tuple[str, str], int] = {}
+            for r in engine.db.all("SELECT r.path AS root, s.path FROM sources s "
+                                   "JOIN roots r ON r.id = s.root_id"):
+                parts = Path(r["path"]).relative_to(r["root"]).parts[:-1]
+                for d in range(1, min(depth, len(parts)) + 1):
+                    key = (r["root"], "/".join(parts[:d]))
+                    counts[key] = counts.get(key, 0) + 1
+            return [{"root": root, "folder": f, "path": f"{root}/{f}", "files": n}
+                    for (root, f), n in sorted(counts.items())]
+        return JSONResponse(await run_in_threadpool(collect))
+
     async def related(request: Request):
-        out = await run_in_threadpool(relations.related, request.path_params["id"], _int(request, "k", 10))
+        out = await run_in_threadpool(relations.related, request.path_params["id"], _int(request, "k", 10),
+                                      request.query_params.get("scope") or None)
         return JSONResponse(out)
 
     async def add_link(request: Request):
@@ -168,11 +190,13 @@ def routes(engine: Engine, relations: Relations) -> list[Route]:
         return JSONResponse({"deleted": True})
 
     async def graph(request: Request):
-        out = await run_in_threadpool(relations.map, _int(request, "k", 5), _int(request, "max_nodes", 5000))
+        out = await run_in_threadpool(relations.map, _int(request, "k", 5), _int(request, "max_nodes", 5000),
+                                      request.query_params.get("scope") or None)
         return JSONResponse(out)
 
     async def hypergraph(request: Request):
-        return JSONResponse(await run_in_threadpool(relations.hypergraph))
+        scope = request.query_params.get("scope") or None
+        return JSONResponse(await run_in_threadpool(lambda: relations.hypergraph(scope=scope)))
 
     async def topic(request: Request):
         out = await run_in_threadpool(relations.topic, request.path_params["id"])
@@ -181,7 +205,8 @@ def routes(engine: Engine, relations: Relations) -> list[Route]:
         return JSONResponse(out)
 
     async def overview(request: Request):
-        return JSONResponse(await run_in_threadpool(relations.overview))
+        scope = request.query_params.get("scope") or None
+        return JSONResponse(await run_in_threadpool(lambda: relations.overview(scope=scope)))
 
     async def list_builds(request: Request):
         def collect():
@@ -347,6 +372,7 @@ def routes(engine: Engine, relations: Relations) -> list[Route]:
         Route("/api/sections/{id:int}", get_section),
         Route("/api/fs", browse),
         Route("/api/events", events),
+        Route("/api/folders", folders),
         Route("/api/sources/{id:int}/related", related),
         Route("/api/links", add_link, methods=["POST"]),
         Route("/api/links/{id:int}", delete_link, methods=["DELETE"]),

@@ -18,7 +18,7 @@ type BuildRow = {
     index_seconds?: number
     index_sections?: number
     index_chars?: number
-    eval?: { questions: number; modes: Record<'keyword' | 'semantic' | 'hybrid' | 'auto', ModeMetrics>; at: number }
+    eval?: { questions: number; modes: Partial<Record<'keyword' | 'semantic' | 'hybrid' | 'rare' | 'auto', ModeMetrics>>; at: number }
   }
   coverage: { sources: number; indexed: number; vectors: number; disk_bytes: number }
 }
@@ -73,8 +73,10 @@ export default function Builds() {
 
   const builds = data.data?.builds ?? []
   const q = data.data?.questions
-  const bestAuto = best(builds, (b) => b.metrics.eval?.modes.auto?.['section@5'])
-  const bestSemantic = best(builds, (b) => b.metrics.eval?.modes.semantic['section@5'])
+  // the default mode: `rare` (evals before 2026-10-06 stored `auto`, the old default)
+  const dflt = (b: BuildRow) => b.metrics.eval?.modes.rare ?? b.metrics.eval?.modes.auto
+  const bestDefault = best(builds, (b) => dflt(b)?.['section@5'])
+  const bestSemantic = best(builds, (b) => b.metrics.eval?.modes.semantic?.['section@5'])
   const bestTime = best(builds, (b) => b.metrics.index_seconds, false)
   const mark = (v: number | null | undefined, target: number | null) => (v != null && v === target ? 'best' : '')
 
@@ -105,8 +107,8 @@ export default function Builds() {
             <>
               Retrieval measured on <strong>{q.count}</strong> questions from <code>{q.path}</code>: the share of questions
               whose answering passage is among the top 5 sections (section@5) and whose file is in the top 5
-              files (file@5). "auto" is the default mode agents get. Keyword-only search (same for every build) scores{' '}
-              {pct(builds.find((b) => b.metrics.eval)?.metrics.eval?.modes.keyword['section@5'])} section@5.
+              files (file@5). "Default" is the mode agents get (rare). Keyword-only search (same for every build) scores{' '}
+              {pct(builds.find((b) => b.metrics.eval)?.metrics.eval?.modes.keyword?.['section@5'])} section@5.
             </>
           ) : (
             <>
@@ -125,11 +127,11 @@ export default function Builds() {
                 <th className="num">Indexed</th>
                 <th className="num">Index time</th>
                 <th className="num">Size</th>
-                <th className="num" title="default search mode">Auto section@5</th>
+                <th className="num" title="default search mode (rare)">Default section@5</th>
                 <th className="num">Semantic section@5</th>
                 <th className="num">Hybrid section@5</th>
-                <th className="num">Auto file@5</th>
-                <th className="num">Auto MRR</th>
+                <th className="num">Default file@5</th>
+                <th className="num">Default MRR</th>
                 <th className="num">Query ms</th>
                 <th></th>
               </tr>
@@ -137,6 +139,7 @@ export default function Builds() {
             <tbody>
               {builds.map((b) => {
                 const ev = b.metrics.eval?.modes
+                const d = dflt(b)
                 const complete = b.coverage.indexed === b.coverage.sources
                 return (
                   <tr key={b.id}>
@@ -158,12 +161,12 @@ export default function Builds() {
                       {b.metrics.index_seconds != null ? `${b.metrics.index_seconds}s` : '—'}
                     </td>
                     <td className="num">{formatBytes(b.coverage.disk_bytes)}</td>
-                    <td className={`num ${mark(ev?.auto?.['section@5'], bestAuto)}`}>{pct(ev?.auto?.['section@5'])}</td>
-                    <td className={`num ${mark(ev?.semantic['section@5'], bestSemantic)}`}>{pct(ev?.semantic['section@5'])}</td>
-                    <td className="num">{pct(ev?.hybrid['section@5'])}</td>
-                    <td className="num">{pct(ev?.auto?.['file@5'])}</td>
-                    <td className="num">{ev?.auto ? ev.auto['mrr@10'].toFixed(2) : '—'}</td>
-                    <td className="num">{ev?.auto ? ev.auto.ms_per_query : '—'}</td>
+                    <td className={`num ${mark(d?.['section@5'], bestDefault)}`}>{pct(d?.['section@5'])}</td>
+                    <td className={`num ${mark(ev?.semantic?.['section@5'], bestSemantic)}`}>{pct(ev?.semantic?.['section@5'])}</td>
+                    <td className="num">{pct(ev?.hybrid?.['section@5'])}</td>
+                    <td className="num">{pct(d?.['file@5'])}</td>
+                    <td className="num">{d ? d['mrr@10'].toFixed(2) : '—'}</td>
+                    <td className="num">{d ? d.ms_per_query : '—'}</td>
                     <td>
                       <div className="row" style={{ justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
                         {!b.active && (

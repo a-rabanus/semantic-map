@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import logging
 import math
-import re
 import threading
 import time
 from collections import Counter
@@ -28,6 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from .engine import Engine
+from .lang import GERMAN, WORD
 
 log = logging.getLogger(__name__)
 
@@ -39,8 +39,7 @@ so some such than that the their them then there these they this those through t
 until up very was we were what when where which while who whom why will with would you your
 new used use using one two may also many first well like based see however within known
 often called introduction overview history references notes example examples displaystyle
-mathbf mathrm textstyle frac null true false none self return import""".split())  # noqa: SIM905 - a word block reads better than a list
-WORD = re.compile(r"[a-zA-Z][a-zA-Z0-9\-]{2,}")
+mathbf mathrm textstyle frac null true false none self return import""".split()) | GERMAN  # noqa: SIM905 - a word block reads better than a list
 
 
 def words(text: str) -> list[str]:
@@ -219,15 +218,30 @@ class Relations:
 
     # ---- queries ---------------------------------------------------------------------------
 
-    def related(self, source_id: int, k: int = 10) -> dict:
+    def scope_rows(self, idx: RelationIndex, scope: str | None) -> np.ndarray | None:
+        """Rows of the files under a folder (absolute or project-relative), or None = all."""
+        if not scope:
+            return None
+        from .search import scope_ids
+
+        ids = scope_ids(self.engine, scope) or []
+        return np.array(sorted(idx.row_of[i] for i in ids if i in idx.row_of), dtype=np.int64)
+
+    def related(self, source_id: int, k: int = 10, scope: str | None = None) -> dict:
+        """Files related to a file; `scope` limits candidates to files under a folder."""
         idx = self.index()
         manual = self.manual_links(source_id)
         if idx is None or source_id not in idx.row_of:
             return {"source_id": source_id, "related": [], "manual": manual, "threshold": None}
         row = idx.row_of[source_id]
         sims = idx.file_vecs @ idx.file_vecs[row]
-        sims[row] = -1
-        top = np.argsort(-sims)[: k * 2]
+        rows = self.scope_rows(idx, scope)
+        if rows is not None:
+            keep = np.zeros(len(sims), dtype=bool)
+            keep[rows] = True
+            sims[~keep] = -2
+        sims[row] = -2
+        top = [r for r in np.argsort(-sims)[: k * 2] if sims[r] > -2]
         mine = idx.sec_sources == source_id
         my_ids, my_vecs = idx.sec_ids[mine], idx.sec_vecs[mine]
         out = []
@@ -324,17 +338,23 @@ class Relations:
         with self.engine.db.tx() as c:
             return bool(c.execute("DELETE FROM links WHERE id=?", (link_id,)).rowcount)
 
-    def map(self, k: int = 5, max_nodes: int = 5000) -> dict:
-        """Nodes = files, edges = each file's top-k neighbours above the link threshold."""
+    def map(self, k: int = 5, max_nodes: int = 5000, scope: str | None = None) -> dict:
+        """Nodes = files, edges = each file's top-k neighbours above the link threshold.
+        `scope` keeps only files under a folder (edges among them)."""
         idx = self.index()
         if idx is None:
             return {"nodes": [], "edges": [], "clusters": [], "threshold": None}
-        f = min(len(idx.source_ids), max_nodes)
-        vecs = idx.file_vecs[:f]
+        rows = self.scope_rows(idx, scope)
+        if rows is None:
+            rows = np.arange(len(idx.source_ids))
+        total = len(rows)
+        rows = rows[:max_nodes]
+        f = len(rows)
+        vecs = idx.file_vecs[rows]
         meta = {r["id"]: r for r in self.engine.db.all(
             "SELECT id, path, kind, size, n_sections, root_id FROM sources")}
         edges: dict[tuple[int, int], float] = {}
-        for start in range(0, f, 1024):
+        for start in range(0, f if f > 1 else 0, 1024):
             block = vecs[start:start + 1024] @ vecs.T
             for i, row in enumerate(block):
                 gi = start + i
@@ -344,47 +364,54 @@ class Relations:
                         key = (min(gi, int(j)), max(gi, int(j)))
                         edges[key] = float(row[j])
         nodes = []
-        for r in range(f):
+        for r in rows:
             sid = int(idx.source_ids[r])
             m = meta.get(sid)
             if m:
                 nodes.append({"id": sid, "name": Path(m["path"]).name, "path": m["path"], "kind": m["kind"],
                               "size": m["size"], "sections": m["n_sections"], "root": m["root_id"],
                               "cluster": int(idx.clusters[r])})
+        shown = {int(idx.source_ids[r]) for r in rows}
         manual = [{"source": r["a_source"], "target": r["b_source"], "note": r["note"]}
-                  for r in self.engine.db.all("SELECT a_source, b_source, note FROM links")]
-        counts = Counter(int(c) for c in idx.clusters[:f])
+                  for r in self.engine.db.all("SELECT a_source, b_source, note FROM links")
+                  if r["a_source"] in shown and r["b_source"] in shown]
+        counts = Counter(int(c) for c in idx.clusters[rows])
         return {
             "nodes": nodes,
-            "edges": [{"source": int(idx.source_ids[a]), "target": int(idx.source_ids[b]),
+            "edges": [{"source": int(idx.source_ids[rows[a]]), "target": int(idx.source_ids[rows[b]]),
                        "weight": round(w, 3)} for (a, b), w in edges.items()],
             "manual": manual,
             "clusters": [{"id": c, "label": idx.cluster_labels[c], "size": counts.get(c, 0)}
                          for c in range(len(idx.cluster_labels))],
             "threshold": round(idx.threshold, 3), "baseline": idx.baseline,
-            "truncated": len(idx.source_ids) > max_nodes,
+            "truncated": total > max_nodes, "scope": scope,
         }
 
-    def hypergraph(self, max_files_per_edge: int = 60, k_dyads: int = 3) -> dict:
-        """Files as nodes, topics as hyperedges (n-ary), plus strong pairwise links (dyads)."""
+    def hypergraph(self, max_files_per_edge: int = 60, k_dyads: int = 3,
+                   scope: str | None = None) -> dict:
+        """Files as nodes, topics as hyperedges (n-ary), plus strong pairwise links (dyads).
+        `scope`: only files under a folder; topics keep their members there (>= 2 files)."""
         idx = self.index()
         if idx is None:
             return {"nodes": [], "hyperedges": [], "dyads": [], "manual": []}
-        pairwise = self.map(k=k_dyads)
+        pairwise = self.map(k=k_dyads, scope=scope)
+        shown = {n["id"] for n in pairwise["nodes"]}
         edges = []
         for h in idx.hyperedges:
-            files = h["files"]
+            files = [(sid, n) for sid, n in h["files"] if sid in shown]
+            if len(files) < 2:
+                continue
             edges.append({"id": h["id"], "label": h["label"], "coherence": h["coherence"],
                           "sections": h["sections"], "order": len(files),
                           "members": [sid for sid, _ in files[:max_files_per_edge]],
                           "weights": [n for _, n in files[:max_files_per_edge]],
                           "truncated": len(files) > max_files_per_edge})
-        topics_of = {sid: hs for sid, hs in idx.file_edges.items()}
+        topics_of: dict[int, int] = Counter(sid for e in edges for sid in e["members"])
         for node in pairwise["nodes"]:
-            node["topics"] = len(topics_of.get(node["id"], []))
+            node["topics"] = topics_of.get(node["id"], 0)
         return {"nodes": pairwise["nodes"], "hyperedges": edges, "dyads": pairwise["edges"],
                 "manual": pairwise["manual"], "threshold": pairwise["threshold"],
-                "baseline": pairwise["baseline"]}
+                "baseline": pairwise["baseline"], "scope": scope}
 
     def topic(self, topic_id: int) -> dict | None:
         idx = self.index()
@@ -402,24 +429,44 @@ class Relations:
                 "files": [{"source_id": sid, "path": paths.get(sid), "sections": n} for sid, n in h["files"]],
                 "examples": secs}
 
-    def overview(self, files_per_cluster: int = 6) -> dict:
-        """Clusters (topics) with their most central files - a compact map for agents."""
+    def overview(self, files_per_cluster: int = 6, scope: str | None = None) -> dict:
+        """Clusters (topics) with their most central files - a compact map for agents.
+
+        With `scope` (a folder), clusters are recomputed over the files under it, and topics
+        keep only their members there (dropped below 2 files)."""
         idx = self.index()
         if idx is None:
-            return {"clusters": []}
+            return {"clusters": [], "topics": [], "files": 0, "scope": scope}
         paths = {r["id"]: r["path"] for r in self.engine.db.all("SELECT id, path FROM sources")}
+        rows = self.scope_rows(idx, scope)
+        if rows is None:
+            rows, clusters, labels = np.arange(len(idx.source_ids)), idx.clusters, idx.cluster_labels
+        else:
+            f = len(rows)
+            k = int(min(40, max(2, round(math.sqrt(f / 2))))) if f >= 6 else 1
+            local = _kmeans(idx.file_vecs[rows], k)[0] if k > 1 else np.zeros(f, dtype=np.int64)
+            labels = self._label_clusters(idx.source_ids[rows], local, k)
+            clusters = np.full(len(idx.source_ids), -1, dtype=np.int64)
+            clusters[rows] = local
         out = []
-        for c, label in enumerate(idx.cluster_labels):
-            rows = np.where(idx.clusters == c)[0]
-            if not len(rows):
+        for c, label in enumerate(labels):
+            members = np.where(clusters == c)[0]
+            if not len(members):
                 continue
-            centre = _normalise(idx.file_vecs[rows].sum(axis=0))
-            central = rows[np.argsort(-(idx.file_vecs[rows] @ centre))][:files_per_cluster]
-            out.append({"cluster": c, "label": label, "files": len(rows),
+            centre = _normalise(idx.file_vecs[members].sum(axis=0))
+            central = members[np.argsort(-(idx.file_vecs[members] @ centre))][:files_per_cluster]
+            out.append({"cluster": c, "label": label, "files": len(members),
                         "examples": [paths.get(int(idx.source_ids[r])) for r in central]})
         out.sort(key=lambda x: -x["files"])
-        topics = sorted(idx.hyperedges, key=lambda h: -(h["coherence"] * math.log(1 + len(h["files"]))))
-        return {"clusters": out, "files": len(idx.source_ids),
-                "topics": [{"id": h["id"], "label": h["label"], "files": len(h["files"]),
+        inside = {int(idx.source_ids[r]) for r in rows}
+        topics = []
+        for h in idx.hyperedges:
+            files = [sid for sid, _ in h["files"] if sid in inside]
+            if len(files) >= 2:
+                topics.append((h["coherence"] * math.log(1 + len(files)), h, files))
+        topics.sort(key=lambda t: -t[0])
+        return {"clusters": out, "files": len(rows), "scope": scope,
+                "topics": [{"id": h["id"], "label": h["label"], "files": len(files),
                             "coherence": h["coherence"],
-                            "examples": [paths.get(sid) for sid, _ in h["files"][:4]]} for h in topics[:25]]}
+                            "examples": [paths.get(sid) for sid in files[:4]]}
+                           for _, h, files in topics[:25]]}

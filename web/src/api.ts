@@ -22,6 +22,20 @@ export type Status = {
   jobs_running: number
   ollama: string
   data_dir: string
+  /** project mode: the one folder this index covers (null = global index) */
+  project: string | null
+  /** 'indexer' runs jobs and the watcher; 'reader' = another process (e.g. an agent session) does */
+  role: 'indexer' | 'reader'
+  watch: WatchStats | null
+  data_version: number
+}
+
+export type WatchStats = {
+  backend: string
+  watched_dirs: number
+  roots_watched: number
+  roots_polling: number[]
+  pending: number[]
 }
 
 export type Root = { id: number; path: string; added_at: number; last_scan_at: number | null; sources: number; bytes: number }
@@ -67,7 +81,14 @@ export type Hit = {
   channels: string[]
 }
 export type FileHit = { source_id: number; path: string; name: string; kind: string; score: number; sections: Hit[] }
-export type FindResult = { query: string; mode: string; results: FileHit[] }
+export type FindResult = {
+  query: string
+  mode: string
+  results: FileHit[]
+  top_similarity: number | null
+  /** from the best similarity: 'none' = probably nothing relevant; null = model not calibrated */
+  confidence: 'high' | 'low' | 'none' | null
+}
 
 export type Browse = { path: string; parent: string | null; dirs: string[]; files: number; is_root: boolean; home: string }
 
@@ -108,6 +129,42 @@ export type ServerEvent = { type: 'job'; job: Job } | { type: 'sources_changed' 
 let source: EventSource | null = null
 const listeners = new Set<(e: ServerEvent) => void>()
 
+const emit = (event: ServerEvent) => listeners.forEach((l) => l(event))
+
+/**
+ * Events are published by the process that runs jobs (the indexer). When this service is a
+ * reader - an agent's MCP session holds the project's indexer lock - nothing arrives over SSE,
+ * so poll status and jobs and synthesise the same events.
+ */
+let polling = false
+function pollWhenReader() {
+  if (polling) return
+  polling = true
+  let version: number | null = null
+  let seen: Map<number, string> | null = null
+  const tick = async () => {
+    try {
+      const s = await api<Status>('/api/status')
+      if (s.role === 'reader') {
+        if (version != null && s.data_version !== version) emit({ type: 'sources_changed' })
+        version = s.data_version
+        if (s.jobs_running > 0 || seen == null || [...seen.values()].some((v) => v.startsWith('running') || v.startsWith('queued'))) {
+          const jobs = await api<Job[]>('/api/jobs?limit=10')
+          const next = new Map(jobs.map((j) => [j.id, `${j.status}:${j.done}`]))
+          if (seen) jobs.filter((j) => seen!.get(j.id) !== next.get(j.id)).forEach((job) => emit({ type: 'job', job }))
+          seen = next
+        }
+      } else {
+        version = null
+      }
+    } catch {
+      // service unreachable: try again next tick
+    }
+    setTimeout(tick, 3000)
+  }
+  tick()
+}
+
 export function useServerEvents(handler: (e: ServerEvent) => void) {
   const ref = useRef(handler)
   ref.current = handler
@@ -116,10 +173,8 @@ export function useServerEvents(handler: (e: ServerEvent) => void) {
     listeners.add(fn)
     if (!source) {
       source = new EventSource('/api/events')
-      source.onmessage = (m) => {
-        const event = JSON.parse(m.data) as ServerEvent
-        listeners.forEach((l) => l(event))
-      }
+      source.onmessage = (m) => emit(JSON.parse(m.data) as ServerEvent)
+      pollWhenReader()
     }
     return () => {
       listeners.delete(fn)

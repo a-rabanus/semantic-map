@@ -175,7 +175,7 @@ def main() -> None:
 
         def add(variant: str, d: np.ndarray, q: np.ndarray, dims) -> list[list[int]]:
             ranking = vector_rankings(normalise(d), normalise(q))
-            results.append({"model": model, "variant": variant, "dims": dims,
+            results.append({"model": model, "variant": variant, "dims": dims,  # noqa: B023 - called within this iteration
                             **with_hard(ranking, targets, paths, target_paths, hard)})
             return ranking
 
@@ -196,7 +196,8 @@ def main() -> None:
                             **with_hard(rer, targets, paths, target_paths, hard)})
 
     (args.out / "retrieval.json").write_text(json.dumps(results, indent=2))
-    lines = [f"| model | variant | dims | sec@1 | sec@5 | sec@10 | MRR@10 | file@5 | hard sec@5 (n={len(hard)}) | hard MRR |",
+    lines = ["| model | variant | dims | sec@1 | sec@5 | sec@10 | MRR@10 | file@5 | "
+             f"hard sec@5 (n={len(hard)}) | hard MRR |",
              "|---|---|---|---|---|---|---|---|---|---|"]
     for r in results:
         lines.append(f"| {r['model']} | {r['variant']} | {r['dims']} | " + " | ".join(

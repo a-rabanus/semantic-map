@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 
 
 class Watcher:
-    def __init__(self, engine: "Engine") -> None:
+    def __init__(self, engine: Engine) -> None:
         self.engine = engine
         s = engine.settings
         self.debounce, self.max_delay = s.watch_debounce_s, s.watch_max_delay_s
